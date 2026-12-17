@@ -1,6 +1,9 @@
 name: Nightly
 
 on:
+  schedule:
+    # 16:40 Asia/Shanghai (08:40 UTC)
+    - cron: "40 8 * * *"
   workflow_dispatch:
 
 permissions:
