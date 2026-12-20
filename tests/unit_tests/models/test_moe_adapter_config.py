@@ -13,7 +13,7 @@ import torch.nn.functional as F
 from torch import nn
 from transformers import Qwen3MoeConfig
 
-from tests.models.moonep_cpu_test_ops import use_cpu_stream_stubs
+from unit_tests.models.moonep_cpu_test_ops import use_cpu_stream_stubs
 from torchturbo.engine.backends.fsdp2.backend import FSDP2Backend
 from torchturbo.engine.config import EngineConfig
 from torchturbo.models.bailing_hybrid.parallel_plan import _replace_moe_only as replace_bailing

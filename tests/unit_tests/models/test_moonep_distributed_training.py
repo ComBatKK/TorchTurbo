@@ -11,8 +11,8 @@ import torch.distributed as dist
 import torch.multiprocessing as mp
 from torch.distributed.device_mesh import init_device_mesh
 
-from tests.models.moonep_cpu_test_ops import use_distributed_experts
-from tests.models.moonep_training_reference import check_gradient_accumulation, check_joint_backward
+from unit_tests.models.moonep_cpu_test_ops import use_distributed_experts
+from unit_tests.models.moonep_training_reference import check_gradient_accumulation, check_joint_backward
 from torchturbo.models.modules.moe.virtual_expert_load_balancer import VirtualExpertLoadBalancer
 from torchturbo.ops import OpPolicy, get_or_create_ops
 from torchturbo.runtime import runtime as runtime_module
