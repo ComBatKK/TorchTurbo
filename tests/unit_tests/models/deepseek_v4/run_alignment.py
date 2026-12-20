@@ -28,9 +28,7 @@ TEST_TARGETS = {
     "all": ["tests/unit_tests/models/deepseek_v4"],
     "modeling-vs-infer": ["tests/unit_tests/models/deepseek_v4/test_alignment.py"],
     "ops": ["tests/unit_tests/models/deepseek_v4/test_ops_precision.py"],
-    "turbo-vs-modeling": [
-        "tests/unit_tests/models/deepseek_v4/test_turbo_vs_base_precision.py"
-    ],
+    "turbo-vs-modeling": ["tests/unit_tests/models/deepseek_v4/test_turbo_vs_base_precision.py"],
     "checkpoint": ["tests/unit_tests/models/deepseek_v4/test_checkpoint_smoke.py"],
     "moe": ["tests/unit_tests/models/deepseek_v4/test_moe_ops.py"],
     "post-hc": ["tests/unit_tests/models/deepseek_v4/test_post_attention_hc_ops.py"],

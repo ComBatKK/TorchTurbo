@@ -9,7 +9,7 @@ import torch
 import torch.distributed as dist
 import torch.multiprocessing as mp
 
-from tests.runtime.npu_shmem_fixtures import npu_shmem_env
+from unit_tests.runtime.npu_shmem_fixtures import npu_shmem_env
 from torchturbo.runtime.npu import NpuRuntime
 
 

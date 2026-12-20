@@ -7,8 +7,8 @@ import pytest
 import torch.distributed as dist
 from torch.distributed.device_mesh import init_device_mesh
 
-from tests.models.moonep_training_reference import check_gradient_accumulation, check_joint_backward
-from tests.runtime.npu_shmem_fixtures import npu_shmem_env
+from unit_tests.models.moonep_training_reference import check_gradient_accumulation, check_joint_backward
+from unit_tests.runtime.npu_shmem_fixtures import npu_shmem_env
 from torchturbo.models.modules.moe.virtual_expert_load_balancer import VirtualExpertLoadBalancer
 from torchturbo.ops import OpPolicy, get_or_create_ops
 
