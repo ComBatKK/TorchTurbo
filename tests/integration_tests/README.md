@@ -1,48 +1,68 @@
-# 集成测试：端到端正确性验证
-增加集成测试功能，为 CI/CD 提供端到端正确性验证：支持通过在 CPU 侧构建小模型快速验证训练流程，也支持在 NPU 侧真实环境验证真实分布式训练场景，并通过与基准Golden Value的比较检查数值回归。
-## 关键文件结构
+# Integration Tests: End-to-End Correctness Verification
+
+Provides end-to-end training correctness verification for CI/CD. It supports quickly validating the training pipeline by building randomly initialized small models on CPU, as well as validating real distributed training scenarios in an NPU environment, and checks numerical regressions by comparing against golden values.
+
+## Key File Structure
+
 ```text
 tests/integration_tests/
-├── run_tests.sh                 # Shell 入口
-├── test_suite/
-│   └── base_suite.py            # 用例集合recipe列表
-├── scripts/
-│   ├── run_tests.py             # 读取配置、准备模型、启动训练
-│   ├── gen_init_checkpoint.py   # 在 CPU 上生成随机初始化的 checkpoint
-│   └── compare_metrics.py       # 提取指标、比较或更新 golden
+├── run_test.py                     # Python command-line entry point
+├── suites.py                       # TestCase/TestSuite definitions, the TestCaseCatalog case list, and suite registration
+├── workflow.py                     # IntegrationTestWorkflow (the end-to-end test workflow)
+├── checkpoint_generator.py         # Deterministic small-model weight generation on CPU
+├── metrics_comparer.py             # Metric extraction and comparison
 ├── assets/
-│   ├── tokenizer/              # 供小模型使用的 tokenizer 和 processor 等配置
-│   └── sft_test/               # 供小模型使用的数据集
-├── test_cases/<模型>/<用例>/
-│   ├── config.yaml             # 用例的训练配置
-│   └── golden_values_<平台>.json
+│   ├── tokenizer/                  # Tokenizer, processor, and other configs used by small models
+│   └── sft_test/                   # Datasets used by small models
+└── cases/<model>/<case>/
+    ├── config.yaml                 # Training configuration for the case
+    └── golden_values_<platform>.json
 ```
-启动流程：`run_tests.sh` 会启动 `run_tests.py`，读取 `test_suite` 中指定 suite 的用例列表，再加载 `test_cases` 中对应的 YAML。未提供模型路径时，调用 `gen_init_checkpoint.py` 在 CPU 上生成小模型权重；随后通过 torchrun 启动训练框架。训练成功后，`compare_metrics.py` 从本次 TensorBoard 日志提取逐步的 `loss`、`grad_norm`，与 golden 比较或按配置更新基准。
-## 数值验证
+
+Launch flow: `run_test.py` loads the test suites registered in `suites.py`, selects the target `TestSuite` by `--suite`, optionally narrows it to one platform with `--platform`, and hands it to `IntegrationTestWorkflow.run_suite(...)` in `workflow.py`. For each selected case, the workflow reads `cases/<path>/config.yaml` through `CaseConfig`; when no model path is configured in `TRAIN_ARGS`, it calls `CheckpointGenerator` (`checkpoint_generator.py`) to deterministically generate the initial model weights on CPU; it then launches the corresponding training framework through `torch.distributed.run`; after training completes, it calls `MetricsComparer.compare_run(...)` (`metrics_comparer.py`) in-process to extract the per-step `loss` and `grad_norm` from this run's TensorBoard logs, and either compares them against the golden baseline or updates the baseline according to the configuration.
+
+## Numerical Verification
+
 ### Golden Value
-Golden Value 是一次经过确认的成功训练所记录的参考值。`compare_metrics.py` 从 TensorBoard 提取各训练 step 的 `loss`、`grad_norm` 并保存为 JSON。
-Golden Value 与测试用例 yaml 放在同一目录，分别命名为 `golden_values_cpu.json`、`golden_values_npu.json`。
-### Golden Value 配置开关
-| 开关 | 行为 |
+
+A golden value is a set of reference metrics recorded from a confirmed successful training run. `MetricsComparer` extracts the per-step `loss` and `grad_norm` from TensorBoard and saves them as JSON.
+Golden values are stored in the same directory as the case YAML, named `golden_values_cpu.json` and `golden_values_npu.json` per platform.
+
+### Golden Value Configuration Switch
+
+| Switch | Behavior |
 | --- | --- |
-| `UPDATE_GOLDEN: false`，suite 中 `compare=True` | 比较现有基准，任一步超差即失败 |
-| `UPDATE_GOLDEN: true` | 将本次指标写为新基准，不执行旧基准回归比较 |
-| `UPDATE_GOLDEN: false`，`compare=False` | 只运行训练，跳过指标比较 |
-建立基准后，将 YAML 的 `UPDATE_GOLDEN` 恢复为 `false`，并保持 suite 的 `compare=True`。
+| `UPDATE_GOLDEN: false`, `TestCase.compare=True` | Compare against the existing baseline step by step; fail if any step exceeds tolerance |
+| `UPDATE_GOLDEN: true` | Atomically write the metrics collected in this run as the new baseline, without comparing against the old baseline |
+| `UPDATE_GOLDEN: false`, `TestCase.compare=False` | Only run training and skip metric comparison |
+
+After establishing a baseline, set `UPDATE_GOLDEN` back to `false` in the YAML and keep `compare=True` in the `TestCase`.
+
 ### atol / rtol
-两个指标用于 Golden Value 的数值对比，每一步分别满足以下条件才通过：
+
+The numerical comparison combines an absolute tolerance and a relative tolerance. Each step must satisfy:
 ```text
 abs(actual - golden) <= atol + rtol * abs(golden)
 ```
-- `atol`：绝对容差，允许固定大小的误差，主要用于基准接近零的情况。
-- `rtol`：相对容差；`0.001` 表示 0.1%，`0.1` 表示 10%。
-例如 `golden=2`、`atol=1e-5`、`rtol=0.1`，允许的绝对误差为 `0.20001`。容差配置位于 `test_suite/base_suite.py`。
-CPU 使用只覆盖 x86/ARM 浮点差异的极小容差；NPU 使用近似比较。
-## 模型生成
-对新功能或 PR 进行快速端到端验证时，可以使用随机初始化的小模型：当 YAML 未提供模型路径，并配置了 `MODEL_ARGS` 时，`gen_init_checkpoint.py` 会从 TorchTurbo 注册表取得对应模型类，按指定结构在 CPU 上构建并保存权重。初始化使用 `TRAIN_ARGS.seed`。模型配置、seed 和依赖环境固定后，可重复生成完全一致的初始权重。
-下面是构建小模型的核心函数：
+- `atol`: absolute tolerance, allows a fixed-size error, mainly used when the baseline value is close to 0.
+- `rtol`: relative tolerance; `0.001` means 0.1%, and `0.1` means 10%.
+
+For example, with `golden=2`, `atol=1e-5`, and `rtol=0.1`, the maximum allowed absolute error is `0.20001`. Tolerances are configured through `Metrics` and `MetricTolerance` in `TestCase.metrics` in `suites.py`.
+The CPU case requires exact step-by-step agreement (`atol=0.0, rtol=0.0`); NPU cases use approximate tolerance comparison.
+
+## Small Model Generation
+
+To quickly validate new features or PRs end to end, you can use a randomly initialized small model: when no model path is configured in `TRAIN_ARGS` and `MODEL_ARGS` is set, `CheckpointGenerator` (`checkpoint_generator.py`) looks up the model class in the TorchTurbo registry, aligns the vocabulary size and special token IDs with the local tokenizer, initializes the model on CPU according to the configured architecture, and saves it as an unsharded Hugging Face checkpoint (including `model.safetensors.index.json`). Initialization uses `TRAIN_ARGS.seed`; as long as the model configuration, random seed, and dependency environment are fixed, the exact same initial weights are generated deterministically every time.
+
+The core initialization logic of `CheckpointGenerator._init_cpu_model` is shown below:
 ```python
-def build_cpu_model(model_cls: type, config: Any, engine_config: Any, seed: int) -> Any:
+def _init_cpu_model(
+    self,
+    model_cls: type,
+    config: Any,
+    engine_config: Any,
+    seed: int,
+) -> nn.Module:
     import torch
 
     torch.manual_seed(seed)
@@ -53,10 +73,13 @@ def build_cpu_model(model_cls: type, config: Any, engine_config: Any, seed: int)
         model = model_cls._from_config(config)
     return model
 ```
-这里复用模型自身的初始化流程，以 float32 精度在 CPU 上建立真实权重，不做分布式切分。
-## test_cases
-### 用例目录与 YAML
-用例按 `<模型>/<场景>` 分类，例如 `qwen3_5_moe/sft_2npu/`。每个目录包含一份 YAML 和对应平台的 golden。
+This reuses the model's own `TurboModel.init_context` initialization flow to build real weights on CPU in float32 precision, without distributed sharding.
+
+## cases
+
+### Case Directories and YAML
+
+Cases are grouped by `<model>/<scenario>`, for example `qwen3_5_moe/sft_2npu/`. Each directory contains a `config.yaml` and the `golden_values_<platform>.json` for the corresponding platform:
 ```yaml
 UPDATE_GOLDEN: false
 
@@ -75,7 +98,7 @@ TRAIN_ARGS:
   template: qwen3_5_nothink
   finetuning_type: full
   flash_attn: fa2
-  max_steps: 4
+  max_steps: 10
   ...
 ENGINE_CONFIG:
   backend: fsdp2
@@ -98,95 +121,153 @@ ENV_VARS:
   HCCL_EXEC_TIMEOUT: '7200'
   ...
 ```
-具体配置项作用为：
 
-| YAML 字段 | 作用 |
+The fields are described below:
+
+| YAML field | Purpose |
 | --- | --- |
-| `MODEL_ARGS` | 随机建模的结构参数；加载现有模型时保留为 `{}` |
-| `TRAIN_ARGS` | 传给训练框架的参数：模型、tokenizer、步数、优化器等 |
-| `ENGINE_CONFIG` | TorchTurbo 配置 yaml：SP/EP、激活重算、分块 loss 等 |
-| `LAUNCH_ARGS` | torchrun 参数：节点数、每节点进程数、节点 rank 和通信端口 |
-| `ENV_VARS` | 该用例使用的环境变量 |
-| `UPDATE_GOLDEN` | 是否用本次成功运行更新 Golden Value |
+| `MODEL_ARGS` | Architecture parameters for the randomly initialized small model; keep as `{}` when loading existing weights |
+| `TRAIN_ARGS` | Arguments passed to the training framework: model path, tokenizer, steps, optimizer, etc. |
+| `ENGINE_CONFIG` | TorchTurbo engine configuration: SP/EP, activation recomputation, chunked loss, MTP, etc. |
+| `LAUNCH_ARGS` | `torch.distributed.run` launch arguments: number of nodes, processes per node, ports, etc. |
+| `ENV_VARS` | Environment variables passed to the training subprocess |
+| `UPDATE_GOLDEN` | Whether to update the golden baseline with the results of this successful run |
 
-### base_suite.py
-`test_suite` 中每个 Python 文件定义一组测试用例，即一个 suite。可按 CI/CD 的 nightly、weekly 任务，或按平台、模型组织不同的 suite，通过 `--suite base_suite` 选择当前基础用例集合。
-以`qwen3_5_moe/sft_2npu`为例：
+### suites.py
+
+`suites.py` maintains the `TestCase` / `TestSuite` definitions and the suite registry: all test cases are collected in the `TestCaseCatalog` class, and each test suite combines the cases it needs in an uppercase list and registers it with `register_suite(...)`:
+
 ```python
-TestCaseSpec(
-    test_name="qwen3_5_moe/sft_2npu",
-    test_descr="Qwen3.5-MoE VL-template SFT on 2 NPUs",
-    framework="llamafactory",
-    mode="train",
-    test_type="regular",
-    compare=True,
-    metrics={
-        "loss": {"atol": 1.0e-5, "rtol": 1.0e-3},
-        "grad_norm": {"atol": 1.0e-5, "rtol": 1.0e-3},
-    },
+class TestCaseCatalog:
+    """Catalog of integration test cases."""
+
+    BAILING_V3_SFT_16NPU = TestCase(
+        path="bailing_v3/sft_16npu",
+        framework="swift",
+        mode="train",
+        test_type="frozen-start",
+        platform="npu",
+        compare=True,
+        metrics=Metrics(
+            loss=MetricTolerance(atol=1.0e-5, rtol=1.0e-3),
+            grad_norm=MetricTolerance(atol=1.0e-5, rtol=0.1),
+        ),
+    )
+
+    QWEN3_5_MOE_SFT_2NPU = TestCase(
+        path="qwen3_5_moe/sft_2npu",
+        framework="llamafactory",
+        mode="train",
+        test_type="regular",
+        platform="npu",
+        compare=True,
+        metrics=Metrics(
+            loss=MetricTolerance(atol=1.0e-5, rtol=1.0e-3),
+            grad_norm=MetricTolerance(atol=1.0e-5, rtol=1.0e-3),
+        ),
+    )
+
+
+DEFAULT_SUITE: list[TestCase] = [
+    TestCaseCatalog.BAILING_V3_SFT_16NPU,
+    TestCaseCatalog.QWEN3_5_MOE_SFT_2NPU,
+]
+
+register_suite(
+    TestSuite(
+        name="default_suite",
+        cases=DEFAULT_SUITE,
+    )
 )
 ```
-| Spec 字段 | 作用 |
-| --- | --- |
-| `test_name` / `test_descr` | 用例目录及运行时说明 |
-| `framework` / `mode` | 训练框架及执行模式；当前 mode 只支持 `train` |
-| `test_type` | 初始模型或训练状态从哪里来，见下节 |
-| `platform` / `ngpu` | 所需平台和设备数；CPU 用例的 ngpu 表示 rank 数 |
-| `compare` / `metrics` | 是否比较指标，以及每项指标的 atol、rtol |
-新增用例时，创建目录及 YAML，再加入对应的 suite
-### 现有三个 case
 
-| 用例 | 初始模型与数据 | 训练设置 |
-| --- | --- | --- |
-| `qwen3_5_moe/sft_2cpu` | 自己构建的 Qwen 小模型；用 `assets` 里面的简单数据集 | Swift，2 CPU ranks，fp32，15 步 |
-| `qwen3_5_moe/sft_2npu` | 自己构建的 Qwen 小模型；用 `assets` 里面的简单数据集 | LF，2 NPUs，bf16，4 步 |
-| `bailing_v3/sft_16npu` | 真实 Bailing tiny 模型；真实 science 数据集 | Swift，单机 16 NPUs，bf16，4 步 |
-## 测试模式
-`test_type` 主要用于配置测试方式，具体参考 Megatron-LM 里面的 functional tests 功能：
-| 类型 | 验证内容 |
+`TestSuite` fields:
+
+| Field | Description |
 | --- | --- |
-| `regular` | 从随机初始化模型开始训练，与 golden 比较；当前用例不设置模型路径 |
-| `frozen-start` | 从指定 checkpoint 的权重开始一次新训练，与 golden 比较 |
-| `ckpt-resume` | 保存当前运行的中间 checkpoint，恢复后与连续训练的后半段对齐 |
-| `frozen-resume` | 从固定的历史 checkpoint 恢复，用于检查跨版本恢复行为 |
-| `checkpoint-consistency` | 对比不同并行配置下保存的 checkpoint 运行数值，检查一致性 |
-| `release` | 运行较长训练，检查收敛趋势及长期稳定性 |
-**当前只支持 `regular`、`frozen-start`。** 其余类型待后续开发。
-## 运行测试
-以下命令均在 **TorchTurbo 根目录**执行。
-| 参数 | 含义 |
+| `name` | Unique suite name, used by the command-line `--suite` option |
+| `cases` | List of `TestCase` objects in the suite |
+
+`TestCase` fields:
+
+| Field | Description |
 | --- | --- |
-| `--suite` | suite 模块名，当前为 `base_suite` |
-| `--platform` | 选择 `cpu` 或 `npu` 用例 |
-| `--ngpu` | 可用设备数，CPU 时表示可用 rank 数 |
-| `--test_name` | 精确用例名；默认 `all`，运行该平台下设备数满足要求的用例 |
-实际进程数取自 YAML 的 `LAUNCH_ARGS.nproc_per_node`；仅改 `--ngpu` 不会改变训练规模。当前串行执行用例，遇到失败即停止。
+| `path` | Case directory relative to `cases/` (e.g. `qwen3_5_moe/sft_2npu`); also used as the log identifier and the output directory name |
+| `framework` | Training framework (`swift` or `llamafactory`) |
+| `mode` | Execution mode (`train` is currently supported) |
+| `test_type` | Test type (e.g. `regular`, `frozen-start`; see the next section) |
+| `platform` | Target platform (`cpu` or `npu`) |
+| `compare` | Whether to compare against the golden baseline |
+| `metrics` | Metric comparison configuration (`Metrics` + `MetricTolerance(atol, rtol)`) |
+
+To add a new case, create its directory and `config.yaml` under `cases/`, add a `TestCase` definition to `TestCaseCatalog` in `suites.py`, then add it to the target suite list and register the suite.
+
+### The Three Existing Cases
+
+| Case (`TestCaseCatalog`) | Directory (`cases/<path>`) | Initial model and data | Training setup |
+| --- | --- | --- | --- |
+| `QWEN3_5_MOE_SFT_2CPU` | `qwen3_5_moe/sft_2cpu` | Self-built small Qwen model; small dataset bundled in `assets` | Swift, 2 CPU ranks, fp32, 10 steps |
+| `QWEN3_5_MOE_SFT_2NPU` | `qwen3_5_moe/sft_2npu` | Self-built small Qwen model; small dataset bundled in `assets` | LLaMA-Factory, 2 NPUs, bf16, 10 steps |
+| `BAILING_V3_SFT_16NPU` | `bailing_v3/sft_16npu` | Real Bailing tiny model; real science dataset | Swift, single node with 16 NPUs, bf16, 10 steps |
+
+## Test Modes
+
+`test_type` distinguishes the test method (see the functional tests feature in Megatron-LM for reference):
+
+| Type | What is verified |
+| --- | --- |
+| `regular` | Regular SFT training compared against golden values; when no model path is specified, a random small model is generated on CPU automatically |
+| `frozen-start` | Must start a new training run from the weights of a specified existing checkpoint and compare against golden values |
+| `ckpt-resume` | Save a checkpoint mid-training and resume from it; verify that it matches the second half of continuous training |
+| `frozen-resume` | Resume from a fixed historical checkpoint to check cross-version resume compatibility |
+| `checkpoint-consistency` | Compare the numerical consistency of checkpoints saved under different parallel layouts or save formats |
+| `release` | Run more steps to check convergence trends and long-term stability |
+
+**Currently only `regular` and `frozen-start` are supported.** The other modes will be added later.
+
+## Running Tests
+
+All commands below are run from the **TorchTurbo repository root** (no extra `.sh` wrapper script or manual `PYTHONPATH` setup is needed). A test suite (`--suite`) is always the entry point:
+
+| Argument | Description |
+| --- | --- |
+| `--suite` | Required. Name of a suite registered in `suites.py` (e.g. `default_suite`). |
+| `--platform` | Optional. Target platform (`cpu` or `npu`); only runs the cases in the suite that match this platform. Omit to run every case in the suite. |
+
 ### CPU
-需要自行准备 cpu 侧运行环境：
+
+Prepare the CPU runtime environment yourself:
+
 ```bash
-bash tests/integration_tests/run_tests.sh --suite base_suite --platform cpu --ngpu 2 --test_name qwen3_5_moe/sft_2cpu
+python tests/integration_tests/run_test.py --suite default_suite --platform cpu
 ```
+
 ### NPU
-脚本会自行调用仓库里的 `internal/scripts/runs/<模型>/install_*_deps.sh` 安装依赖。
-Bailing 单机 16 卡：
+
+`IntegrationTestWorkflow` automatically calls `scripts/runs/<model>/install_*_deps.sh` in the repository to install framework dependencies.
+
+The `bailing_v3/sft_16npu` case requires you to prepare the model and data yourself; `/models/Ling-3.0-tiny` and `/datasets/AM-Thinking-v1-Distilled/science.jsonl` in `config.yaml` are example paths. After changing the weights or data, regenerate and confirm the golden values.
+
 ```bash
-bash tests/integration_tests/run_tests.sh --suite base_suite --platform npu --ngpu 16 --test_name bailing_v3/sft_16npu
+python tests/integration_tests/run_test.py --suite default_suite --platform npu
 ```
-Golden Value 比较通过后会打印输出 `Regression passed` 来说明数值对比通过。
-## 现开发情况
 
-### CPU 支持与初始化一致性
+When the numerical regression check passes, it prints `Regression passed`.
 
-本分支为支持 CPU 执行和权重生成对少量源码进行了临时性修改：
+## Current Development Status
 
-- CPU 使用 eager attention；NPU/CUDA 保持 FlashAttention 路径。
-- 为 `causal_conv1d` 和 gated delta rule 提供 CPU 原生实现。
-- 显式将 Bailing KDA 的 `dt_bias` 初始化为零，消除未初始化权重导致小模型生成时初始权重差异。
+### CPU Support and Initialization Consistency
 
-### 模式支持与后续扩展
+This branch makes the following source changes to support CPU execution and deterministic weight initialization:
 
-当前已跑通随机小模型和指定模型的 SFT 数值回归。后续可增加：
+- CPU uses eager attention; NPU / CUDA keeps the FlashAttention path.
+- Provides pure-PyTorch CPU reference implementations for `causal_conv1d` and `gated_delta_rule`.
+- Explicitly initializes Bailing KDA's `dt_bias` to zero, so uninitialized parameters cannot cause inconsistent weights during small-model generation.
 
-- `ckpt-resume` / `frozen-resume`：验证模型、optimizer、scheduler 和训练步数的恢复。
-- `checkpoint-consistency`：验证不同并行规模或保存格式之间的状态一致性。
-- 以及其他需要增加的功能。
+### Mode Support and Future Extensions
+
+Numerical regression for SFT with both random small models and specified models is currently working. The following can be added later as needed:
+
+- `ckpt-resume` / `frozen-resume`: verify recovery of the model, optimizer, scheduler, and training step count.
+- `checkpoint-consistency`: verify state consistency across different parallel scales or save formats.
+- Other test capabilities as needed.

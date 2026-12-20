@@ -831,13 +831,6 @@ class TestEngineSetup:
             def compute_loss(self, model, inputs, return_outputs=False, **kwargs):
                 return torch.tensor(0.0)
 
-            def get_parallel_context(self):
-                return {
-                    "dp": {"dp_rank": 0, "dp_size": 1, "dp_group": None},
-                    "ep": {"ep_rank": 0, "ep_size": 1, "ep_group": None},
-                    "sp": {"sp_rank": 0, "sp_size": 1, "sp_group": None},
-                }
-
             def get_dp_info(self):
                 return {"dp_rank": 0, "dp_size": 1, "dp_group": None}
 
