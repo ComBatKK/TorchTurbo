@@ -21,7 +21,7 @@ from torchturbo.models.modules.moe.virtual_expert_load_balancer import VirtualEx
 from torchturbo.ops import OpPolicy, get_or_create_ops
 from torchturbo.runtime import get_device_runtime
 from torchturbo.runtime.cpu import CpuRuntime
-from tests.models.moonep_cpu_test_ops import use_mirrored_experts
+from unit_tests.models.moonep_cpu_test_ops import use_mirrored_experts
 
 
 @pytest.fixture

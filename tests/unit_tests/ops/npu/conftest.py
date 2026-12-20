@@ -1,6 +1,6 @@
 import pytest
 
-from tests.runtime.npu_shmem_fixtures import npu_shmem_env
+from unit_tests.runtime.npu_shmem_fixtures import npu_shmem_env
 from torchturbo.ops import OpDispatcher, OpPolicy
 from torchturbo.ops.registry import registry
 
