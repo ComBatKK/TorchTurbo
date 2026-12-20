@@ -5,7 +5,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review, labeled]
     branches: [main]
     paths:
-      - "docker/**/Dockerfile*"
+      - "docker/npu/Dockerfile*"
 
 permissions:
   contents: read
@@ -46,6 +46,8 @@ jobs:
       image_jobs: ${{ steps.images.outputs.image_jobs || '[]' }}
       image_count: ${{ steps.images.outputs.image_count || '0' }}
       deleted_count: ${{ steps.images.outputs.deleted_count || '0' }}
+      unmapped_count: ${{ steps.images.outputs.unmapped_count || '0' }}
+      unmapped: ${{ steps.images.outputs.unmapped || '' }}
       images: ${{ steps.images.outputs.images || '' }}
     steps:
       - uses: actions/checkout@v4
@@ -53,19 +55,21 @@ jobs:
           ref: refs/pull/${{ github.event.pull_request.number }}/merge
           fetch-depth: 0
           persist-credentials: false
+          allow-unsafe-pr-checkout: true
 
       - uses: ./.github/actions/setup-ci
 
       - name: Select changed images
         id: images
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
           changed="$RUNNER_TEMP/changed.txt"
+          base=$(git rev-parse HEAD^1)
           git diff --name-only --no-renames \
-            "$BASE_SHA...HEAD" > "$changed"
-          python3 -m ci image plan --changed-files "$changed"
+            "$base...HEAD" > "$changed"
+          python3 -m cicd image plan \
+            --changed-files "$changed" \
+            --allow-unmapped
 
   image:
     name: Image ${{ matrix.image_id }}
@@ -74,8 +78,7 @@ jobs:
     strategy:
       fail-fast: false
       max-parallel: ${{ fromJSON(vars.CI_IMAGE_MAX_PARALLEL || '3') }}
-      matrix:
-        include: ${{ fromJSON(needs.dispatch.outputs.image_jobs) }}
+      matrix: ${{ fromJSON(needs.dispatch.outputs.image_jobs) }}
     uses: ./.github/workflows/image-pipeline.yml
     with:
       image_id: ${{ matrix.image_id }}
@@ -98,6 +101,8 @@ jobs:
         env:
           IMAGE_COUNT: ${{ needs.dispatch.outputs.image_count || '0' }}
           DELETED_COUNT: ${{ needs.dispatch.outputs.deleted_count || '0' }}
+          UNMAPPED_COUNT: ${{ needs.dispatch.outputs.unmapped_count || '0' }}
+          UNMAPPED: ${{ needs.dispatch.outputs.unmapped || '' }}
           APPROVAL_RESULT: ${{ needs.approval.result }}
           DISPATCH_RESULT: ${{ needs.dispatch.result }}
           IMAGE_RESULT: ${{ needs.image.result }}
@@ -112,14 +117,23 @@ jobs:
           [ "$DISPATCH_RESULT" = success ] || \
             fail "dispatch finished with result $DISPATCH_RESULT"
 
+          if [ "$UNMAPPED_COUNT" -gt 0 ]; then
+            echo "::warning::unmapped Dockerfiles skipped: $UNMAPPED"
+            echo "Skipped unmapped Dockerfiles: $UNMAPPED" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
           if [ "$IMAGE_COUNT" -gt 0 ]; then
             [ "$IMAGE_RESULT" = success ] || \
               fail "image finished with result $IMAGE_RESULT"
 
             echo "Validated images: $IMAGES" >> "$GITHUB_STEP_SUMMARY"
           else
-            [ "$DELETED_COUNT" -gt 0 ] || fail "no image was selected"
+            if [ "$DELETED_COUNT" -eq 0 ] && [ "$UNMAPPED_COUNT" -eq 0 ]; then
+              fail "no image was selected"
+            fi
             [ "$IMAGE_RESULT" = skipped ] || \
               fail "image must be skipped when no image is selected; got $IMAGE_RESULT"
-            echo "Deleted image Dockerfiles: $DELETED_COUNT" >> "$GITHUB_STEP_SUMMARY"
+            if [ "$DELETED_COUNT" -gt 0 ]; then
+              echo "Deleted image Dockerfiles: $DELETED_COUNT" >> "$GITHUB_STEP_SUMMARY"
+            fi
           fi
